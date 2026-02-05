@@ -1,0 +1,5 @@
+framework module libogg {
+    umbrella header "libogg.h"
+    export *
+    module * { export * }
+}

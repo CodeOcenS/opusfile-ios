@@ -1,0 +1,5 @@
+framework module libopusfile {
+    umbrella header "opusfile.h"
+    export *
+    module * { export * }
+}
