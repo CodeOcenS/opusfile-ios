@@ -1,0 +1,23 @@
+PODS:
+  - Opusfile (0.1.0):
+    - Opusfile/opusfile (= 0.1.0)
+  - Opusfile/libogg (0.1.0)
+  - Opusfile/opus (0.1.0):
+    - Opusfile/libogg
+  - Opusfile/opusfile (0.1.0):
+    - Opusfile/libogg
+    - Opusfile/opus
+
+DEPENDENCIES:
+  - Opusfile (from `../libs`)
+
+EXTERNAL SOURCES:
+  Opusfile:
+    :path: "../libs"
+
+SPEC CHECKSUMS:
+  Opusfile: 353f57fd4351aff3c655fc21d64f9288bf99744a
+
+PODFILE CHECKSUM: 20ebe2b7034d9bbcb432c664ece7f84d9704e4e0
+
+COCOAPODS: 1.16.2

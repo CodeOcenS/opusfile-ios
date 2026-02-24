@@ -1,5 +1,0 @@
-framework module opusfile {
-  umbrella header "opusfile.h"
-  export *
-  module * { export * }
-}
