@@ -7,7 +7,7 @@ import opusfile
 
 /// 这是一个基于 libopusfile 的“流式 Ogg Opus 解码器”。
 /// 核心思路是：外部不断 appendData() 填充压缩码流；内部启动一次 decodeLoop()，
-final class OpusStreamDecoder: @unchecked Sendable {
+final class OpusStreamDecoder {
     // 通过 op_open_callbacks + read 回调，从我们自己的 dataBuffer 中“按需取数据”。
     // 当 dataBuffer 暂时没有数据时，read 回调会阻塞等待；当 isEnd=true 时，read 回调返回 0 表示 EOF。
     //
@@ -29,7 +29,7 @@ final class OpusStreamDecoder: @unchecked Sendable {
     private var channelCount: Int = 0
     private var _lastOpenError: Int32?
     private let stateCondition = NSCondition()
-    
+
     /// 最近一次 open 失败的错误码（opusfile.h 里的 OP_E*），成功则为 0；尚未打开则为 nil。
     public var lastOpenError: Int32? {
         stateCondition.withLock { _lastOpenError }
@@ -38,7 +38,6 @@ final class OpusStreamDecoder: @unchecked Sendable {
     // 回调给 PCMP数据
     // data: 16-bit interleaved PCM（op_read 输出，采样率总是 48000Hz；声道数取决于 OpusHead）
     // isEnd: true 表示流结束（EOF 或 reset 停止）
-    @MainActor
     public var onPcmDecoded: ((Data, Bool) -> Void)?
     
     public init() {}
@@ -60,63 +59,25 @@ final class OpusStreamDecoder: @unchecked Sendable {
         }
         dataCondition.signal()
         dataCondition.unlock()
-        
+
         stateCondition.lock()
         let shouldStart = !isDecoding
         if shouldStart { isDecoding = true }
         stateCondition.unlock()
-        
+
         guard shouldStart else { return }
-        
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.decodeLoop()
         }
     }
-    /// 准备处理下一段全新的音频流
-    /// - 行为：让正在阻塞等待数据的 read 回调尽快退出，并等待 decodeLoop 收尾（最多 2 秒超时）。
-    /// - 注意：如果你在 UI 线程调用 reset()，这里不会 busy-wait（不再 usleep 轮询），而是条件等待。
-    public func reset() {
-        dataCondition.lock()
-        shouldStop = true
-        didSignalEnd = true
-        dataCondition.signal()
-        dataCondition.unlock()
 
-        // 等待 decodeLoop 退出并将 isDecoding 置为 false
-        stateCondition.lock()
-        let deadline = Date().addingTimeInterval(2.0)
-        while isDecoding {
-            if !stateCondition.wait(until: deadline) {
-                break
-            }
-        }
-        _lastOpenError = nil
-        stateCondition.unlock()
-
-        dataCondition.lock()
-        dataBuffer.removeAll()
-        readOffset = 0
-        didSignalEnd = false
-        shouldStop = false
-        dataCondition.unlock()
-
-        dataCondition.lock()
-        dataCondition.signal()
-        dataCondition.unlock()
-    }
-}
-private extension OpusStreamDecoder {
-    func handleOnPcmDecoded(data: Data, isEnd: Bool) {
-        Task { @MainActor in
-            onPcmDecoded?(data, isEnd)
-        }
-    }
     // 后台解码主循环：
     // 1) 用 op_open_callbacks 打开一个“回调驱动”的 Ogg Opus 流；
     // 2) 反复调用 op_read() 输出 16-bit PCM；
     // 3) 遇到 EOF / shouldStop / 错误时退出并回调 isEnd=true；
     // 4) 使用 defer 确保资源释放和状态复位一定发生（避免内存泄漏/竞态）。
-    func decodeLoop() {
+    private func decodeLoop() {
         defer {
             stateCondition.withLock {
                 opusFile = nil
@@ -124,18 +85,6 @@ private extension OpusStreamDecoder {
                 isDecoding = false
                 stateCondition.signal()
             }
-        }
-        
-        // 自动清理状态，方便下一次直接使用
-        defer {
-            dataCondition.lock()
-            // 如果是自然结束（非外部强制 stop），自动重置状态
-            if !shouldStop {
-                didSignalEnd = false
-                readOffset = 0
-                dataBuffer.removeAll()
-            }
-            dataCondition.unlock()
         }
 
         var callbacks = OpusFileCallbacks()
@@ -168,13 +117,15 @@ private extension OpusStreamDecoder {
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         var openError: Int32 = 0
         let of = op_open_callbacks(selfPtr, &callbacks, nil, 0, &openError)
+        if of == nil {
+            stateCondition.withLock { _lastOpenError = openError }
+            onPcmDecoded?(Data(), true)
+            return
+        }
+
         guard let of else {
             stateCondition.withLock { _lastOpenError = openError }
-            // 打印详细错误码，帮助定位问题
-            // -132 (OP_EBADHEADER): 数据头损坏或不完整
-            // -128 (OP_EREAD): 读取回调返回错误
-            print("OpusStreamDecoder op_open_callbacks failed. Error code: \(openError)")
-            handleOnPcmDecoded(data:Data(), isEnd: true)
+            onPcmDecoded?(Data(), true)
             return
         }
 
@@ -206,14 +157,49 @@ private extension OpusStreamDecoder {
                 let data = pcmBuffer.withUnsafeBytes { rawBuffer in
                     Data(bytes: rawBuffer.baseAddress!, count: byteCount)
                 }
-                handleOnPcmDecoded(data:data, isEnd:false)
+                onPcmDecoded?(data, false)
                 continue
             }
             if samplesRead == OP_HOLE { continue }
             break
         }
-        handleOnPcmDecoded(data:Data(), isEnd: true)
+
+        onPcmDecoded?(Data(), true)
     }
+
+    /// 准备处理下一段全新的音频流
+    /// - 行为：让正在阻塞等待数据的 read 回调尽快退出，并等待 decodeLoop 收尾（最多 2 秒超时）。
+    /// - 注意：如果你在 UI 线程调用 reset()，这里不会 busy-wait（不再 usleep 轮询），而是条件等待。
+    public func reset() {
+        dataCondition.lock()
+        shouldStop = true
+        didSignalEnd = true
+        dataCondition.signal()
+        dataCondition.unlock()
+
+        // 等待 decodeLoop 退出并将 isDecoding 置为 false
+        stateCondition.lock()
+        let deadline = Date().addingTimeInterval(2.0)
+        while isDecoding {
+            if !stateCondition.wait(until: deadline) {
+                break
+            }
+        }
+        _lastOpenError = nil
+        stateCondition.unlock()
+
+        dataCondition.lock()
+        dataBuffer.removeAll()
+        readOffset = 0
+        didSignalEnd = false
+        shouldStop = false
+        dataCondition.unlock()
+
+        dataCondition.lock()
+        dataCondition.signal()
+        dataCondition.unlock()
+    }
+
     // opusfile 的 read 回调实现：
     // - 有可用数据：拷贝一段到 ptr，移动 readOffset 并返回读到的字节数
     // - 暂无数据且未结束：wait 阻塞，直到 appendData signal 或 reset 设置 shouldStop/didSignalEnd
