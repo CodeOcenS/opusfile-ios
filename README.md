@@ -41,3 +41,10 @@ Swift 示例工程：封装 Ogg/Opus（opusfile）解析为 PCM，并提供播�
 - `AnySwift/AnySwift/SampleAudio/`：示例音频文件（`.ogg/.opus`）
 - `AnySwift/AnySwift/*.xcframework`：工程使用的本地 XCFramework 产物（libogg / Opus / opusfile）
 
+
+
+# cocoapod 集成报错 找不到opusfile
+
+需要在目标target的Build Settings 的FRAMEWORK_SEARCH_PATHS 和 HEADER_SEARCH_PATHS 都设置 `$(inherited)`
+
+`$(inherited)`: **“不仅搜索我当前 Target 自己指定的路径，还要把上一级（Project 或 xcconfig）里配置的搜索路径也继承过来用。”**
